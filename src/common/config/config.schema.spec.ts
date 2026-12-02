@@ -1,4 +1,4 @@
-import { ConfigError, loadConfig } from "./config.schema";
+import { ConfigError, loadConfig, razorpayxConfigured } from "./config.schema";
 
 const secret = "x".repeat(32);
 const validEnv: NodeJS.ProcessEnv = {
@@ -122,11 +122,11 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...validEnv, WEB_BASE_URL: "not a url" })).toThrow(/WEB_BASE_URL/);
   });
 
-  it("requires the Razorpay and RazorpayX settings and exposes them grouped", () => {
+  it("requires the Razorpay settings and exposes them grouped", () => {
     const config = loadConfig(validEnv);
     expect(config.razorpay).toEqual({ keyId: "rzp_test_key", keySecret: "key_secret", webhookSecret: "webhook_secret" });
     expect(config.razorpayx).toEqual({ accountNumber: "2323230000000001", webhookSecret: "webhookx_secret" });
-    for (const key of ["RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET", "RAZORPAYX_ACCOUNT_NUMBER", "RAZORPAYX_WEBHOOK_SECRET"]) {
+    for (const key of ["RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"]) {
       const env = { ...validEnv };
       delete env[key];
       expect(() => loadConfig(env)).toThrow(new RegExp(key));
@@ -138,6 +138,30 @@ describe("loadConfig", () => {
     const own = "k".repeat(40);
     expect(loadConfig({ ...validEnv, KYC_PEPPER: own }).kycPepper).toBe(own);
     expect(() => loadConfig({ ...validEnv, KYC_PEPPER: "short" })).toThrow(/KYC_PEPPER/);
+  });
+
+  it("RazorpayX settings are optional (payouts default to MANUAL); an empty value counts as unset", () => {
+    const env = { ...validEnv };
+    delete env.RAZORPAYX_ACCOUNT_NUMBER;
+    delete env.RAZORPAYX_WEBHOOK_SECRET;
+    const config = loadConfig(env);
+    expect(config.razorpayx).toEqual({ accountNumber: undefined, webhookSecret: undefined });
+    expect(razorpayxConfigured(config)).toBe(false);
+    expect(loadConfig({ ...validEnv, RAZORPAYX_ACCOUNT_NUMBER: "", RAZORPAYX_WEBHOOK_SECRET: "" }).razorpayx).toEqual({ accountNumber: undefined, webhookSecret: undefined });
+  });
+
+  it("razorpayxConfigured needs the account number, the RazorpayX webhook secret and the Razorpay key pair", () => {
+    expect(razorpayxConfigured(loadConfig(validEnv))).toBe(true);
+    expect(razorpayxConfigured(loadConfig({ ...validEnv, RAZORPAYX_ACCOUNT_NUMBER: undefined }))).toBe(false);
+    expect(razorpayxConfigured(loadConfig({ ...validEnv, RAZORPAYX_WEBHOOK_SECRET: undefined }))).toBe(false);
+    const c = loadConfig(validEnv);
+    expect(razorpayxConfigured({ ...c, razorpay: { ...c.razorpay, keySecret: "" } })).toBe(false);
+  });
+
+  it("accepts the Razorpay webhook secret without a RazorpayX one", () => {
+    const env = { ...validEnv };
+    delete env.RAZORPAYX_WEBHOOK_SECRET;
+    expect(() => loadConfig(env)).not.toThrow();
   });
 
   it("rejects one value for both webhook secrets", () => {

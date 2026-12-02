@@ -49,8 +49,12 @@ export class WebhooksController {
   @HttpCode(200)
   @ApiOperation({ summary: "RazorpayX (payouts) webhook (HMAC-SHA256 signed)" })
   @ApiErrorResponse(400, "Invalid signature, missing event id, or malformed payload.")
-  razorpayx(@Req() req: RawBodyRequest<Request>) {
-    return this.intake("RAZORPAYX", this.config.razorpayx.webhookSecret, req);
+  @ApiErrorResponse(503, "WEBHOOK_NOT_CONFIGURED: RAZORPAYX_WEBHOOK_SECRET is not set, so nothing can be verified.")
+  async razorpayx(@Req() req: RawBodyRequest<Request>) {
+    const secret = this.config.razorpayx.webhookSecret;
+    // Without a secret an HMAC with an empty key would verify: refuse everything instead.
+    if (!secret) throw new AppError("WEBHOOK_NOT_CONFIGURED", 503, "RazorpayX webhooks are not configured");
+    return this.intake("RAZORPAYX", secret, req);
   }
 
   private async intake(provider: WebhookProvider, secret: string, req: RawBodyRequest<Request>): Promise<{ received: true }> {

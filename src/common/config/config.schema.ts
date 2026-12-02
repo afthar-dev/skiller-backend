@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+/** An optional string where an empty value (a blank line in a .env or a dashboard) means unset. */
+const optionalText = z.preprocess((v) => (v === "" ? undefined : v), z.string().min(1).optional());
 const secret = (name: string) => z.string({ required_error: `${name} is required` }).min(32, `${name} must be at least 32 characters`);
 
 /** Why a CORS origin is not acceptable in production, or null. */
@@ -52,9 +54,10 @@ const envSchema = z
   RAZORPAY_KEY_SECRET: z.string().min(1),
   // Verifies X-Razorpay-Signature on POST /v1/webhooks/razorpay (set on the Razorpay dashboard webhook, not the API key secret).
   RAZORPAY_WEBHOOK_SECRET: z.string().min(1),
-  // RazorpayX (payouts): the current account number the payouts debit, and its own webhook secret.
-  RAZORPAYX_ACCOUNT_NUMBER: z.string().min(1),
-  RAZORPAYX_WEBHOOK_SECRET: z.string().min(1),
+  // RazorpayX (payouts): the current account number the payouts debit, and its own webhook secret. Optional: payouts are MANUAL
+  // (finance transfers by hand) until both are set and an admin switches the `payout_method` setting to RAZORPAYX. Empty counts as unset.
+  RAZORPAYX_ACCOUNT_NUMBER: optionalText,
+  RAZORPAYX_WEBHOOK_SECRET: optionalText,
   // Keys the HMAC of PAN numbers (duplicate-PAN detection). Falls back to OTP_PEPPER; set it to rotate independently.
   KYC_PEPPER: secret("KYC_PEPPER").optional(),
   SENTRY_DSN: z.string().url().optional(),
@@ -146,3 +149,8 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
 }
 
 export type AppConfig = ReturnType<typeof loadConfig>;
+
+/** Whether RazorpayX payouts can run: the account number, the RazorpayX webhook secret and the Razorpay key pair (used to call RazorpayX) are all set. */
+export function razorpayxConfigured(config: Pick<AppConfig, "razorpay" | "razorpayx">): boolean {
+  return !!(config.razorpayx.accountNumber && config.razorpayx.webhookSecret && config.razorpay.keyId && config.razorpay.keySecret);
+}

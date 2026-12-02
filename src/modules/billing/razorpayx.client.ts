@@ -103,7 +103,9 @@ export class HttpRazorpayXClient implements RazorpayXClient {
   }
 
   private async call(method: "GET" | "POST", path: string, body?: unknown, extraHeaders: Record<string, string> = {}): Promise<Raw> {
-    const res = await this.fetchFn(`${this.baseUrl}${path}`, {
+    // Not a RazorpayApiError (not a 4xx refusal): callers treat it as an outage, so nothing is failed or refunded because of missing config.
+    if (!this.accountNumber) throw new Error("RazorpayX is not configured (RAZORPAYX_ACCOUNT_NUMBER is not set)");
+    const res =await this.fetchFn(`${this.baseUrl}${path}`, {
       method,
       headers: { Authorization: this.authorization, ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...extraHeaders },
       body: body === undefined ? undefined : JSON.stringify(body),
