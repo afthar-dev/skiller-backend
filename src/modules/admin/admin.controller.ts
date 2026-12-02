@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AuthUser } from "../../common/auth/auth-user";
 import { CurrentUser } from "../../common/auth/current-user.decorator";
 import { parsePage } from "../../common/http/pagination";
+import { ApiErrorResponse } from "../../common/openapi/error-response";
 import { ApiResult, ApiPageResult } from "../../common/openapi/money";
 import { RequireStepUp } from "../identity";
 import { RequirePermission } from "../rbac";
@@ -100,6 +101,7 @@ export class AdminController {
   @ApiOperation({ summary: "Set a platform setting (step-up required)" })
   @ApiZodBody(settingBody)
   @ApiResult(200, "SettingSaved")
+  @ApiErrorResponse(409, "PAYOUT_METHOD_NOT_CONFIGURED: payout_method cannot be RAZORPAYX until RazorpayX is configured.")
   putSetting(@CurrentUser() actor: AuthUser, @Body() body: unknown, @Req() req: Request) {
     const { key, value } = settingBody.parse(body);
     return this.settings.set(actor.id, key, value, metaOf(req));

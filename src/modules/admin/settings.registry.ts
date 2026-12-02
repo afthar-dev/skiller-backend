@@ -37,6 +37,12 @@ export const SETTINGS = {
   platform_address: { schema: z.string().trim().max(500), default: "" },
   /** Two-digit GST state code of the platform (place of supply when the buyer's state is not known); empty until known. */
   platform_state_code: { schema: z.string().regex(/^(|[0-9]{2})$/, "a two digit GST state code or empty"), default: "" },
+  /**
+   * How approved payouts reach the seller. MANUAL: finance transfers the money by hand and marks the payout paid (with the bank / UPI reference)
+   * or failed. RAZORPAYX: approved payouts are sent through RazorpayX. A payout keeps the method it was approved under, so changing this never
+   * moves a payout already approved. Switching to RAZORPAYX is refused (409 PAYOUT_METHOD_NOT_CONFIGURED) until RazorpayX is configured.
+   */
+  payout_method: { schema: z.enum(["MANUAL", "RAZORPAYX"]), default: "MANUAL" as "MANUAL" | "RAZORPAYX" },
   /** Service accounting code printed on invoices (998439: other online content services). */
   sac_code: { schema: z.string().regex(/^[0-9]{4,8}$/, "4 to 8 digits"), default: "998439" },
 } as const;

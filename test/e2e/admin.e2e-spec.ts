@@ -331,6 +331,27 @@ describe("admin shell", () => {
       const res = await http().put("/v1/admin/settings").set(auth(fresh)).send({ key: "hold_days", value: 3 });
       expect(res.body.error.code).toBe("STEP_UP_REQUIRED");
     });
+
+    it("payout_method defaults to MANUAL, takes MANUAL / RAZORPAYX only, and a write is audited", async () => {
+      const settings = t.app.get(SettingsService);
+      const redis = t.app.get<Redis>(REDIS);
+      await prisma.platformSetting.deleteMany({ where: { key: "payout_method" } });
+      await redis.del("settings:payout_method");
+      try {
+        expect(await settings.get("payout_method")).toBe("MANUAL");
+        const list = await http().get("/v1/admin/settings").set(auth(admin));
+        expect(list.body.items.find((i: { key: string }) => i.key === "payout_method")).toMatchObject({ value: "MANUAL", default: "MANUAL" });
+        expect((await http().put("/v1/admin/settings").set(auth(admin)).send({ key: "payout_method", value: "PAYPAL" })).status).toBe(400);
+        // The test environment configures RazorpayX, so the switch is allowed here (the refusal is covered by manual-payouts.e2e-spec).
+        const ok = await http().put("/v1/admin/settings").set(auth(admin)).send({ key: "payout_method", value: "RAZORPAYX" });
+        expect(ok.status).toBe(200);
+        expect(await settings.get("payout_method")).toBe("RAZORPAYX");
+        expect((await audit("setting.update", "payout_method")).some((r) => (r.after as { value?: string }).value === "RAZORPAYX")).toBe(true);
+      } finally {
+        await prisma.platformSetting.deleteMany({ where: { key: "payout_method" } });
+        await redis.del("settings:payout_method");
+      }
+    });
   });
 
   describe("feature flags", () => {

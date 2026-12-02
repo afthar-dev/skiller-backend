@@ -1,6 +1,9 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import type { Redis } from "ioredis";
+import { APP_CONFIG } from "../../common/config/config.module";
+import { razorpayxConfigured, type AppConfig } from "../../common/config/config.schema";
+import { AppError } from "../../common/errors/app-error";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { REDIS } from "../../common/redis/redis.constants";
 import { AuditService } from "../audit";
@@ -18,6 +21,7 @@ export class SettingsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     @Inject(REDIS) private readonly redis: Redis,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   /** Stored value (validated on write) or the registry default. Cached 60 s; a Redis outage falls back to Postgres. */
@@ -56,9 +60,12 @@ export class SettingsService {
     };
   }
 
-  /** Validates against the key's schema (ZodError -> 400 VALIDATION_FAILED), writes with an audit row, then busts the cache. */
+  /** Validates against the key's schema (ZodError -> 400 VALIDATION_FAILED) and the key's preconditions (payout_method), writes with an audit row, then busts the cache. */
   async set(actorId: string, key: SettingKey, value: unknown, meta: MutationMeta = {}) {
     const parsed = parseSettingWrite(key, value) as Prisma.InputJsonValue;
+    if (key === "payout_method" && parsed === "RAZORPAYX" && !razorpayxConfigured(this.config)) {
+      throw new AppError("PAYOUT_METHOD_NOT_CONFIGURED", 409, "RazorpayX is not configured: set RAZORPAYX_ACCOUNT_NUMBER, RAZORPAYX_WEBHOOK_SECRET and the Razorpay key id / secret first");
+    }
     await this.prisma.$transaction(async (tx) => {
       const before = await tx.platformSetting.findUnique({ where: { key } });
       await tx.platformSetting.upsert({ where: { key }, create: { key, value: parsed }, update: { value: parsed } });
