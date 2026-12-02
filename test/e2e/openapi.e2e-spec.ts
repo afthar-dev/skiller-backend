@@ -68,13 +68,15 @@ describe("openapi", () => {
 
   it("documents every money field as a string: *Paise properties are Money or a string, never a number", () => {
     const offenders: string[] = [];
+    // { allOf: [Money] } is how a Money field carries its own description (e.g. signed totals).
+    const isMoneyAllOf = (allOf: unknown) => Array.isArray(allOf) && allOf.length === 1 && (allOf[0] as { $ref?: string })?.$ref === "#/components/schemas/Money";
     const walk = (node: unknown, where: string) => {
       if (Array.isArray(node)) return node.forEach((n, i) => walk(n, `${where}[${i}]`));
       if (!node || typeof node !== "object") return;
       const obj = node as Record<string, unknown>;
       const props = obj.properties as Record<string, { type?: string; $ref?: string; allOf?: unknown }> | undefined;
       for (const [name, prop] of Object.entries(props ?? {})) {
-        if (/(Paise|^available|^pending|^payoutLocked)$/.test(name) && prop.type !== "string" && prop.$ref !== "#/components/schemas/Money") offenders.push(`${where}.${name}`);
+        if (/(Paise|^available|^pending|^payoutLocked)$/.test(name) && prop.type !== "string" && prop.$ref !== "#/components/schemas/Money" && !isMoneyAllOf(prop.allOf)) offenders.push(`${where}.${name}`);
       }
       for (const [k, v] of Object.entries(obj)) walk(v, `${where}.${k}`);
     };
