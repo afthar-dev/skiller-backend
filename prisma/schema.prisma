@@ -954,8 +954,13 @@ model PayoutAccount {
   panNameMatch           Boolean?
   /// Set for finance review (e.g. DUPLICATE_PAN: the same PAN is on another owner's account). Never blocks the owner.
   reviewFlag             String?
-  razorpayxContactId     String
-  razorpayxFundAccountId String              @unique
+  /// Null for an account captured while payouts were MANUAL (RazorpayX was never called): it must be added again before a RazorpayX payout.
+  razorpayxContactId     String?
+  razorpayxFundAccountId String?             @unique
+  /// RAZORPAYX: created and validated (penny drop) at RazorpayX. MANUAL: captured while payouts were MANUAL, not verified by RazorpayX.
+  source                 PayoutAccountSource @default(RAZORPAYX)
+  /// MANUAL accounts only: the full account number or UPI id finance needs to transfer by hand, AES-256-GCM encrypted (see transfer-details.ts).
+  transferDetails        String?
   failureReason          String?
   verifiedAt             DateTime?
   /// Payouts to a changed account are blocked until this moment (24 h after the change, anti-fraud).
@@ -968,6 +973,18 @@ model PayoutAccount {
   @@index([panHash])
   @@index([reviewFlag])
   @@map("payout_accounts")
+}
+
+enum PayoutMethod {
+  /// Finance transfers the money by hand and marks the payout paid (with the bank reference) or failed.
+  MANUAL
+  /// Sent through RazorpayX by the payout.send job; settled by the RazorpayX webhooks.
+  RAZORPAYX
+}
+
+enum PayoutAccountSource {
+  RAZORPAYX
+  MANUAL
 }
 
 enum PayoutStatus {
@@ -1002,6 +1019,8 @@ model Payout {
   tdsBps            Int
   tdsPaise          BigInt
   mode              PayoutMode
+  /// How the payout is paid, fixed when it is approved (the payout_method setting at that moment). Rows from before the setting existed are RAZORPAYX.
+  method            PayoutMethod    @default(RAZORPAYX)
   status            PayoutStatus    @default(REQUESTED)
   requestedBy       String
   approvedBy        String?
@@ -1010,6 +1029,9 @@ model Payout {
   utr               String?
   failureReason     String?
   paidAt            DateTime?
+  /// MANUAL payouts: who marked it paid or failed, and their note.
+  settledBy         String?
+  settlementNote    String?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
 
