@@ -47,7 +47,7 @@ Validated at boot (`src/common/config/config.schema.ts`); the process exits with
 | `RAZORPAY_BASE_URL` | no | Points the Razorpay client at a fake server for tests and local development (default `https://api.razorpay.com/v1`). Startup fails if it is set with `NODE_ENV=production`. |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | yes | Razorpay API credentials (orders, refunds, subscriptions). Use test-mode keys outside production. |
 | `RAZORPAY_WEBHOOK_SECRET` | yes | Secret of the Razorpay dashboard webhook; verifies `X-Razorpay-Signature` on `POST /v1/webhooks/razorpay`. |
-| `RAZORPAYX_ACCOUNT_NUMBER`, `RAZORPAYX_WEBHOOK_SECRET` | yes | RazorpayX payout account number, and the secret verifying `POST /v1/webhooks/razorpayx`. |
+| `RAZORPAYX_ACCOUNT_NUMBER`, `RAZORPAYX_WEBHOOK_SECRET` | no | RazorpayX payout account number, and the secret verifying `POST /v1/webhooks/razorpayx` (must differ from `RAZORPAY_WEBHOOK_SECRET`). Leave both out to pay sellers by hand: payouts are MANUAL by default (see Payouts below). While the secret is unset the RazorpayX webhook answers 503 `WEBHOOK_NOT_CONFIGURED` to everything, and `payout_method` cannot be switched to RAZORPAYX. |
 | `KYC_PEPPER` | no | 32+ character secret keying the HMAC of PAN numbers (duplicate-PAN detection); defaults to `OTP_PEPPER`. Changing it stops old accounts matching new ones. |
 | `SUPER_ADMIN_EMAIL` | yes | Gets the `super_admin` role at seed time. |
 | `TRUST_PROXY` | no | Reverse-proxy hops in front of the API (default `0`). |
@@ -78,6 +78,22 @@ Setup:
 4. Webhooks are verified on the raw body (HMAC-SHA256), stored once per `X-Razorpay-Event-Id` (and per body hash), then processed by the `billing` queue; a failed event is retried and kept for replay. A payout.* / fund_account.* event arriving on the Razorpay endpoint is ignored.
 5. Run the worker: payments are fulfilled, refunds finished and payouts settled there, not in the API.
 
+RazorpayX is optional: without `RAZORPAYX_ACCOUNT_NUMBER` / `RAZORPAYX_WEBHOOK_SECRET` the app runs with manual payouts (step 3 and the RazorpayX column above can wait).
+
+### Payouts: MANUAL or RAZORPAYX
+
+The `payout_method` setting (admin settings, `settings.manage`, step-up, audited) decides how **approved** payouts are paid. Default `MANUAL`. Everything before approval is the same either way: the seller requests (balance, holds, KYC / PAN, cooldown, review flags, minimum and UPI limits all apply; the amount moves AVAILABLE -> PAYOUT_LOCKED), and finance approves (`payout.approve`, step-up, the requester cannot approve).
+
+- **Each payout keeps the method it was approved under** (`payouts.method`, stamped at approval; rows from before this existed are `RAZORPAYX`). Changing the setting never moves a payout already approved: the send job and the 5-minute redrive skip every MANUAL payout, and a RAZORPAYX payout keeps going through RazorpayX (if the RazorpayX settings are removed meanwhile it stays APPROVED and is retried; nothing is refunded).
+- **MANUAL**: approval leaves the payout `APPROVED` with `method: "MANUAL"`, meaning "waiting for finance to transfer it" (no job is queued). Finance opens the payout, reads the transfer details (`GET /v1/admin/payouts/:id/transfer-details`, `payout.approve`, every read audited: holder, IFSC and full account number, or the full UPI id, and the net amount), transfers the net amount from the bank, then either
+  - `POST /v1/admin/payouts/:id/mark-paid { "utr", "note"? }`: posts exactly the settlement a processed RazorpayX payout posts (PAYOUT_LOCKED -amount, GATEWAY_CLEARING +net, TAX_PAYABLE +TDS), status `PAID` with the UTR, and the seller gets the usual "payout sent" notification with the reference; or
+  - `POST /v1/admin/payouts/:id/mark-failed { "note" }`: the locked amount returns to AVAILABLE (entry `payout_failed`), status `FAILED` (`MANUAL_TRANSFER_FAILED`), the seller is told.
+
+  Both need `payout.approve` and a step-up, are audited (`payout.mark_paid` / `payout.mark_failed`), must be done by someone other than the approver or the requester (403 `PAYOUT_SELF_SETTLEMENT`, the same maker-checker rule as resolving a MANUAL_REVIEW payout), and run under the payout row lock: a repeat (double click) with the same UTR returns the paid payout unchanged; anything else on a payout that is not an approved MANUAL one is 409 `PAYOUT_NOT_AWAITING_TRANSFER`.
+- **Payout accounts under MANUAL** are stored without calling RazorpayX: no contact, fund account or penny drop. They are usable at once (status VERIFIED, `source: "MANUAL"` = not verified by RazorpayX; duplicate-PAN flags and the 24 h replacement cooldown still apply). The full account number / UPI id is kept AES-256-GCM encrypted (`payout_accounts.transferDetails`, key derived from `KYC_PEPPER`, so rotating that pepper makes stored details unreadable and those sellers must add their account again); API views stay masked. Accounts added under RAZORPAYX keep the old rule (full details only ever go to RazorpayX).
+- **Switching methods and accounts**: an account must suit the method it is paid by. Under RAZORPAYX an account captured under MANUAL has no RazorpayX fund account; under MANUAL an account made at RazorpayX has no stored details. A new request and an approval are both refused with 409 `PAYOUT_ACCOUNT_SETUP_REQUIRED`, and the seller adds the account again (which sets it up for the current method, with the usual 24 h pause). Creating the RazorpayX fund account automatically on first send was rejected: it would pay an account RazorpayX never validated (no penny drop, no name match).
+- **Finance summary** counts manual payouts in paid / pending like any other, plus `payoutsAwaitingTransferPaise` / `Count` (MANUAL payouts approved and not yet marked). **Reconciliation** has a `manualPayouts` section (paid / failed that day, still awaiting transfer as information, and a PAID manual payout without a UTR counted as a mismatch); their ledger entries are checked with everything else. The analytics `payouts_paid_paise` series includes them.
+
 Idempotency: `POST /v1/checkout`, `POST /v1/wallet/payouts` and `POST /v1/orders/:id/refund-requests` need an `Idempotency-Key` header (responses replay for 24 h). Towards Razorpay the refund id is sent as `X-Refund-Idempotency` and the payout id as `X-Payout-Idempotency` (and as the payout's `reference_id`).
 
 ### Platform settings
@@ -91,6 +107,7 @@ Stored in `platform_settings` (admin API), read through a typed registry; the de
 | `tds_bps` | `0` | TDS withheld on payouts, in basis points. Keep 0 until the CA confirms (see checklist). |
 | `min_payout_paise` | `50000` | Smallest payout request (INR 500). |
 | `upi_max_payout_paise` | `10000000` | Largest single UPI payout (INR 1,00,000); above it the creator must use a bank account. |
+| `payout_method` | `MANUAL` | `MANUAL`: finance transfers approved payouts by hand and marks them paid (UTR) or failed. `RAZORPAYX`: approved payouts are sent through RazorpayX. Refused with 409 `PAYOUT_METHOD_NOT_CONFIGURED` until the RazorpayX settings are set. See Payouts below. |
 | `platform_legal_name` | `Skiller` | Legal name printed on invoices and credit notes. |
 | `platform_address` | empty | Registered address printed on invoices and credit notes. |
 | `platform_state_code` | empty | Two-digit GST state code (place of supply). |

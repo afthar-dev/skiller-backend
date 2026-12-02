@@ -62,9 +62,11 @@ envVarGroups:
         sync: false
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
+      # RazorpayX is optional: leave both empty and payouts are MANUAL (the default: finance pays by hand and marks them paid).
+      # Once both are set, switch Admin > Settings > Payout method to RazorpayX.
       - key: RAZORPAYX_ACCOUNT_NUMBER
         sync: false
-      # Must differ from RAZORPAY_WEBHOOK_SECRET or the API refuses to start.
+      # Must differ from RAZORPAY_WEBHOOK_SECRET or the API refuses to start. Unset: the RazorpayX webhook answers 503.
       - key: RAZORPAYX_WEBHOOK_SECRET
         sync: false
       - key: SUPER_ADMIN_EMAIL
