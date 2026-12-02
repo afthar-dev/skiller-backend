@@ -5979,6 +5979,7 @@
                       "platform_legal_name",
                       "platform_address",
                       "platform_state_code",
+                      "payout_method",
                       "sac_code"
                     ]
                   },
@@ -6015,6 +6016,16 @@
           },
           "403": {
             "description": "Requires permission `settings.manage`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PAYOUT_METHOD_NOT_CONFIGURED: payout_method cannot be RAZORPAYX until RazorpayX is configured.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6241,6 +6252,16 @@
         "responses": {
           "400": {
             "description": "Invalid signature, missing event id, or malformed payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "WEBHOOK_NOT_CONFIGURED: RAZORPAYX_WEBHOOK_SECRET is not set, so nothing can be verified.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11006,7 +11027,7 @@
             }
           },
           "409": {
-            "description": "PAYOUT_NOT_PENDING: the payout was already decided.",
+            "description": "PAYOUT_NOT_PENDING: the payout was already decided. PAYOUT_ACCOUNT_SETUP_REQUIRED: the seller's account cannot be paid by the current method and must be added again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11031,7 +11052,7 @@
             "bearer": []
           }
         ],
-        "summary": "Approve a payout: it is sent to RazorpayX by a background job (step-up required, audited). Repeating it never sends twice.",
+        "summary": "Approve a payout under the current payout_method (step-up required, audited). RAZORPAYX: it is sent to RazorpayX by a background job; repeating it never sends twice. MANUAL: it stays APPROVED until finance marks the transfer paid or failed.",
         "tags": [
           "Admin"
         ]
@@ -11137,6 +11158,292 @@
           }
         ],
         "summary": "Resolve a MANUAL_REVIEW payout: PAID posts the settlement as a processed event would, RETURNED gives the locked funds back to the seller. Someone other than the approver (step-up required, audited, note required)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
+    "/v1/admin/payouts/{id}/transfer-details": {
+      "get": {
+        "operationId": "AdminWallet_transferDetails",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayoutTransferDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired access token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires permission `payout.approve`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PAYOUT_NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PAYOUT_TRANSFER_DETAILS_UNAVAILABLE: the account was set up at RazorpayX (only masked details are stored); the seller must add it again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response (see `error.code`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Full bank account number / UPI id of a manual payout's account, for finance to transfer by hand (payout.approve; every read is audited)",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
+    "/v1/admin/payouts/{id}/mark-paid": {
+      "post": {
+        "operationId": "AdminWallet_markPaid",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "utr": {
+                    "type": "string",
+                    "minLength": 6,
+                    "maxLength": 40,
+                    "pattern": "^[A-Za-z0-9-]+$"
+                  },
+                  "note": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "utr"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Payout"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired access token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PAYOUT_SELF_SETTLEMENT: the approver or requester cannot mark it.\n\nRequires permission `payout.approve`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PAYOUT_NOT_AWAITING_TRANSFER: not an approved manual payout waiting for its transfer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response (see `error.code`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Mark an approved MANUAL payout paid after transferring it by hand: needs the bank / UPI reference (UTR). Posts the same settlement as a processed RazorpayX payout and tells the seller. Someone other than the approver or requester (step-up required, audited). Repeating it with the same UTR returns the paid payout.",
+        "tags": [
+          "Admin"
+        ]
+      }
+    },
+    "/v1/admin/payouts/{id}/mark-failed": {
+      "post": {
+        "operationId": "AdminWallet_markFailed",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "note"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Payout"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or expired access token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PAYOUT_SELF_SETTLEMENT: the approver or requester cannot mark it.\n\nRequires permission `payout.approve`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PAYOUT_NOT_AWAITING_TRANSFER: not an approved manual payout waiting for its transfer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response (see `error.code`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Mark an approved MANUAL payout failed (the transfer did not go through): the locked funds return to the seller's available balance and the seller is told. Note required; someone other than the approver or requester (step-up required, audited)",
         "tags": [
           "Admin"
         ]
@@ -25192,6 +25499,7 @@
           "ownerId",
           "status",
           "mode",
+          "method",
           "amountPaise",
           "tdsPaise",
           "tdsBps",
@@ -25241,6 +25549,14 @@
               "NEFT"
             ]
           },
+          "method": {
+            "type": "string",
+            "enum": [
+              "MANUAL",
+              "RAZORPAYX"
+            ],
+            "description": "How the payout is paid, fixed at approval. MANUAL + APPROVED = waiting for finance to transfer it by hand."
+          },
           "amountPaise": {
             "$ref": "#/components/schemas/Money"
           },
@@ -25258,7 +25574,8 @@
           },
           "utr": {
             "type": "string",
-            "nullable": true
+            "nullable": true,
+            "description": "Bank / UPI reference of the transfer once paid."
           },
           "failureReason": {
             "type": "string",
@@ -25286,9 +25603,142 @@
             "nullable": true
           },
           "destination": {
-            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PayoutDestination"
+              }
+            ],
+            "nullable": true
+          },
+          "settledBy": {
+            "type": "string",
             "nullable": true,
-            "additionalProperties": true
+            "description": "Admin views only: who marked a MANUAL payout paid or failed."
+          },
+          "settlementNote": {
+            "type": "string",
+            "nullable": true,
+            "description": "Admin views only: their note."
+          }
+        }
+      },
+      "PayoutDestination": {
+        "type": "object",
+        "required": [
+          "type",
+          "ifsc",
+          "accountLast4",
+          "vpaMasked",
+          "status",
+          "source"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "BANK",
+              "UPI"
+            ]
+          },
+          "ifsc": {
+            "type": "string",
+            "nullable": true
+          },
+          "accountLast4": {
+            "type": "string",
+            "nullable": true
+          },
+          "vpaMasked": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "VERIFIED",
+              "FAILED",
+              "INACTIVE"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "RAZORPAYX",
+              "MANUAL"
+            ],
+            "description": "MANUAL: captured for manual payouts, not verified by RazorpayX."
+          },
+          "reviewFlag": {
+            "type": "string",
+            "nullable": true,
+            "description": "Admin views only."
+          },
+          "transferDetailsAvailable": {
+            "type": "boolean",
+            "description": "Admin views only: the full details for a manual transfer are on file."
+          }
+        }
+      },
+      "PayoutTransferDetails": {
+        "type": "object",
+        "required": [
+          "payoutId",
+          "method",
+          "type",
+          "holderName",
+          "ifsc",
+          "accountNumber",
+          "vpa",
+          "netPaise",
+          "mode"
+        ],
+        "properties": {
+          "payoutId": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "MANUAL",
+              "RAZORPAYX"
+            ]
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "BANK",
+              "UPI"
+            ]
+          },
+          "holderName": {
+            "type": "string"
+          },
+          "ifsc": {
+            "type": "string",
+            "nullable": true
+          },
+          "accountNumber": {
+            "type": "string",
+            "nullable": true,
+            "description": "Full bank account number (BANK)."
+          },
+          "vpa": {
+            "type": "string",
+            "nullable": true,
+            "description": "Full UPI id (UPI)."
+          },
+          "netPaise": {
+            "$ref": "#/components/schemas/Money",
+            "description": "What to transfer: amount minus TDS."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "IMPS",
+              "UPI",
+              "NEFT"
+            ]
           }
         }
       },
@@ -25558,6 +26008,8 @@
           "payoutsPaidCount",
           "payoutsPendingPaise",
           "payoutsPendingCount",
+          "payoutsAwaitingTransferPaise",
+          "payoutsAwaitingTransferCount",
           "activePaidSubscribers"
         ],
         "properties": {
@@ -25608,6 +26060,13 @@
             "$ref": "#/components/schemas/Money"
           },
           "payoutsPendingCount": {
+            "type": "integer"
+          },
+          "payoutsAwaitingTransferPaise": {
+            "$ref": "#/components/schemas/Money",
+            "description": "Part of pending: MANUAL payouts approved and waiting for finance to transfer them."
+          },
+          "payoutsAwaitingTransferCount": {
             "type": "integer"
           },
           "activePaidSubscribers": {
@@ -25854,6 +26313,7 @@
           "panNameMatch",
           "failureReason",
           "verifiedAt",
+          "source",
           "cooldownEndsAt",
           "underReview",
           "createdAt"
@@ -25908,6 +26368,14 @@
             "type": "string",
             "format": "date-time",
             "nullable": true
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "RAZORPAYX",
+              "MANUAL"
+            ],
+            "description": "RAZORPAYX: validated at RazorpayX. MANUAL: captured for manual payouts, not verified by RazorpayX."
           },
           "cooldownEndsAt": {
             "type": "string",
