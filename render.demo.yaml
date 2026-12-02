@@ -29,13 +29,13 @@ envVarGroups:
       - key: SSR_SHARED_SECRET
         sync: false
       - key: CORS_ORIGINS
-        value: https://skiller.in
+        value: https://skiller.co.in
       - key: WEB_BASE_URL
-        value: https://skiller.in
+        value: https://skiller.co.in
       - key: API_BASE_URL
-        value: https://api.skiller.in
+        value: https://api.skiller.co.in
       - key: COOKIE_DOMAIN
-        value: .skiller.in
+        value: .skiller.co.in
       # Render's own proxy sits in front of the service. Confirm logged IPs are real visitors (HOSTING.md 3.5).
       - key: TRUST_PROXY
         value: "1"
@@ -50,13 +50,13 @@ envVarGroups:
       - key: R2_PRIVATE_BUCKET
         value: skiller-private
       - key: R2_PUBLIC_BASE_URL
-        value: https://cdn.skiller.in
+        value: https://cdn.skiller.co.in
       - key: R2_PLAYBACK_BASE_URL
-        value: https://play.skiller.in
+        value: https://play.skiller.co.in
       - key: RESEND_API_KEY
         sync: false
       - key: RESEND_FROM_ADDRESS
-        value: Skiller <hello@mail.skiller.in>
+        value: Skiller <hello@mail.skiller.co.in>
       - key: RESEND_WEBHOOK_SECRET
         sync: false
       - key: RAZORPAY_KEY_ID
@@ -85,7 +85,7 @@ services:
     dockerContext: .
     healthCheckPath: /v1/health
     domains:
-      - api.skiller.in
+      - api.skiller.co.in
     envVars:
       - key: PORT
         value: "4000"
