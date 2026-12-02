@@ -99,10 +99,11 @@ export class ReconciliationService {
     const payments = await guarded("payments", { gatewayCount: 0, booksCount: 0, ...cap([]) }, () => this.checkPayments(range));
     const settlements = await guarded("settlements", { count: 0, grossPaise: "0", ...cap([]) }, () => this.checkSettlements(range));
     const ledger = await guarded("ledger", { totalPaise: "0", drift: [] as Item[], unbalancedEntries: [] as Item[] }, () => this.checkLedger(range));
+    const manualPayouts = await guarded("manualPayouts", { paidCount: 0, paidPaise: "0", failedCount: 0, awaitingTransferCount: 0, awaitingTransferPaise: "0", paidWithoutReference: [] as Item[] }, () => this.checkManualPayouts(range));
 
-    const mismatches = payments.total + settlements.total + (ledger.totalPaise === "0" ? 0 : 1) + ledger.drift.length + ledger.unbalancedEntries.length;
+    const mismatches = payments.total + settlements.total + (ledger.totalPaise === "0" ? 0 : 1) + ledger.drift.length + ledger.unbalancedEntries.length + manualPayouts.paidWithoutReference.length;
     const status: ReconciliationStatus = mismatches > 0 ? "MISMATCH" : errors.length > 0 ? "ERROR" : "OK";
-    const details = { date, window: { from: range.from.toISOString(), to: range.to.toISOString() }, payments, settlements, ledger, stuck, errors } as unknown as Prisma.InputJsonValue;
+    const details = { date, window: { from: range.from.toISOString(), to: range.to.toISOString() }, payments, settlements, ledger, manualPayouts, stuck, errors } as unknown as Prisma.InputJsonValue;
     const finishedAt = this.clock.now();
 
     const saved = await this.save(date, { status, details, startedAt, finishedAt });
@@ -113,6 +114,7 @@ export class ReconciliationService {
         ledger.totalPaise !== "0" && `ledger total is ${ledger.totalPaise} paise instead of 0`,
         ledger.drift.length && `${ledger.drift.length} account balance(s) differ from their lines`,
         ledger.unbalancedEntries.length && `${ledger.unbalancedEntries.length} unbalanced entr(ies)`,
+        manualPayouts.paidWithoutReference.length && `${manualPayouts.paidWithoutReference.length} manual payout(s) marked paid without a bank reference`,
         errors.length && `${errors.length} check(s) could not run (${errors.map((e) => e.section).join(", ")})`,
       ].filter(Boolean);
       await this.alerts.raise({
@@ -125,6 +127,28 @@ export class ReconciliationService {
     }
     this.logger.log(`reconciliation ${date}: ${status}`);
     return toRunView(saved);
+  }
+
+  /**
+   * MANUAL payouts never reach RazorpayX, so there is no provider record to compare: their money moves are already in the ledger checks
+   * (the same keyed settlement / failure entries as RazorpayX payouts). This section reports the day's manual activity, what is still waiting
+   * for a transfer (information, not a mismatch), and counts a PAID manual payout without a bank reference as a mismatch.
+   */
+  private async checkManualPayouts(range: { from: Date; to: Date }) {
+    const [paid, failed, awaiting, missing] = await Promise.all([
+      this.prisma.payout.aggregate({ where: { method: "MANUAL", status: "PAID", paidAt: { gte: range.from, lt: range.to } }, _sum: { amountPaise: true }, _count: { _all: true } }),
+      this.prisma.payout.count({ where: { method: "MANUAL", status: "FAILED", updatedAt: { gte: range.from, lt: range.to } } }),
+      this.prisma.payout.aggregate({ where: { method: "MANUAL", status: "APPROVED" }, _sum: { amountPaise: true }, _count: { _all: true } }),
+      this.prisma.payout.findMany({ where: { method: "MANUAL", status: "PAID", utr: null }, select: { id: true }, take: 100 }),
+    ]);
+    return {
+      paidCount: paid._count._all,
+      paidPaise: toApi(paid._sum.amountPaise ?? 0n),
+      failedCount: failed,
+      awaitingTransferCount: awaiting._count._all,
+      awaitingTransferPaise: toApi(awaiting._sum.amountPaise ?? 0n),
+      paidWithoutReference: missing.map((p) => ({ payoutId: p.id })) as Item[],
+    };
   }
 
   private async save(date: string, data: { status: ReconciliationStatus; details: Prisma.InputJsonValue; startedAt: Date; finishedAt: Date }): Promise<ReconciliationRun> {
@@ -149,7 +173,7 @@ export class ReconciliationService {
     const cutoff = new Date(this.clock.now().getTime() - STUCK_AFTER_MS);
     const out = { payouts: [] as Item[], refunds: [] as Item[] };
 
-    const payouts = await this.prisma.payout.findMany({ where: { status: "PROCESSING", razorpayxPayoutId: { not: null }, updatedAt: { lt: cutoff } }, orderBy: { id: "asc" }, take: STUCK_BATCH });
+    const payouts = await this.prisma.payout.findMany({ where: { status: "PROCESSING", method: "RAZORPAYX", razorpayxPayoutId: { not: null }, updatedAt: { lt: cutoff } }, orderBy: { id: "asc" }, take: STUCK_BATCH });
     for (const p of payouts) {
       try {
         const remote = await this.razorpayx.fetchPayout(p.razorpayxPayoutId!);

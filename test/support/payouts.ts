@@ -1,6 +1,8 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import request from "supertest";
+import type { Redis } from "ioredis";
 import type { PrismaService } from "../../src/common/prisma/prisma.service";
+import { REDIS } from "../../src/common/redis/redis.constants";
 import type { FakeRazorpayXClient } from "../../src/modules/billing";
 import { CreatorService } from "../../src/modules/users";
 import { uniqueIp, type AuthTestApp } from "./auth-app";
@@ -70,9 +72,20 @@ export function payoutHelpers(t: AuthTestApp, prisma: PrismaService, fakeX: Fake
     const res = await putAccount(s, body);
     if (res.status !== 200) throw new Error(`put payout account failed: ${res.status} ${JSON.stringify(res.body)}`);
     const row = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: res.body.id } });
-    await deliverX(fakeX.validationWebhook(row.razorpayxFundAccountId, "active"));
+    // A MANUAL account (payout_method MANUAL) is usable at once; a RazorpayX one is validated by webhook.
+    if (row.razorpayxFundAccountId) await deliverX(fakeX.validationWebhook(row.razorpayxFundAccountId, "active"));
     return Object.assign(s, { accountId: row.id });
   }
 
-  return { http, auth, stepUp, creator, bankBody, upiBody, putAccount, deliverX, creatorWithAccount, uid: () => randomUUID().slice(0, 8) };
+  /**
+   * Sets payout_method for this suite (written straight to the table so no audit row is left; null removes it = the MANUAL default).
+   * Suites that test the RazorpayX flow call it with RAZORPAYX in beforeAll and null in afterAll: the database is shared between suites.
+   */
+  async function setPayoutMethod(method: "MANUAL" | "RAZORPAYX" | null) {
+    if (method === null) await prisma.platformSetting.deleteMany({ where: { key: "payout_method" } });
+    else await prisma.platformSetting.upsert({ where: { key: "payout_method" }, create: { key: "payout_method", value: method }, update: { value: method } });
+    await t.app.get<Redis>(REDIS).del("settings:payout_method");
+  }
+
+  return { http, auth, stepUp, creator, setPayoutMethod, bankBody, upiBody, putAccount, deliverX, creatorWithAccount, uid: () => randomUUID().slice(0, 8) };
 }

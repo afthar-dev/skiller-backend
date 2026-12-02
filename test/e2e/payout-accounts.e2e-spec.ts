@@ -19,8 +19,12 @@ describe("payout accounts and KYC", () => {
     prisma = t.app.get(PrismaService);
     accounts = t.app.get(PayoutAccountsService);
     h = payoutHelpers(t, prisma, fakeX);
+    await h.setPayoutMethod("RAZORPAYX"); // this suite covers the RazorpayX flow (MANUAL is in manual-payouts.e2e-spec)
   });
-  afterAll(() => t?.close());
+  afterAll(async () => {
+    await h?.setPayoutMethod(null);
+    await t?.close();
+  });
 
   /** Everything the process writes to stdout/stderr while `run` executes (Nest's logger and any console output). */
   async function captureOutput<T>(run: () => Promise<T>): Promise<{ result: T; output: string }> {
@@ -86,7 +90,7 @@ describe("payout accounts and KYC", () => {
       expect(output).not.toContain(pan);
 
       // The validation event RazorpayX sends carries the account number in full: it is cut before it is stored.
-      const hook = fakeX.validationWebhook(row.razorpayxFundAccountId, "active");
+      const hook = fakeX.validationWebhook(row.razorpayxFundAccountId!, "active");
       expect(hook.body).toContain(accountNumber);
       const stored = await h.deliverX(hook);
       const payloadText = JSON.stringify((await prisma.webhookEvent.findUniqueOrThrow({ where: { id: stored.id } })).payload);
@@ -206,14 +210,14 @@ describe("payout accounts and KYC", () => {
       const res = await h.putAccount(s, h.bankBody());
       const row = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: res.body.id } });
       expect(row.status).toBe("PENDING");
-      const hook = fakeX.validationWebhook(row.razorpayxFundAccountId, "active");
+      const hook = fakeX.validationWebhook(row.razorpayxFundAccountId!, "active");
       await h.deliverX(hook);
       const verified = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: row.id } });
       expect(verified).toMatchObject({ status: "VERIFIED", panNameMatch: true });
       expect(verified.verifiedAt).not.toBeNull();
       const before = verified.verifiedAt!.getTime();
       t.clock.advance(1000);
-      await h.deliverX(fakeX.validationWebhook(row.razorpayxFundAccountId, "active", { registeredName: "Asha Rao (again)" })); // a different event, same fact
+      await h.deliverX(fakeX.validationWebhook(row.razorpayxFundAccountId!, "active", { registeredName: "Asha Rao (again)" })); // a different event, same fact
       expect((await prisma.payoutAccount.findUniqueOrThrow({ where: { id: row.id } })).verifiedAt!.getTime()).toBe(before);
       // The very same event delivered again is acknowledged without a second row.
       const again = await h.http().post("/v1/webhooks/razorpayx").set(hook.headers).send(hook.body);
@@ -226,19 +230,19 @@ describe("payout accounts and KYC", () => {
       await h.stepUp(s);
       const a = await h.putAccount(s, h.bankBody());
       const rowA = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: a.body.id } });
-      await h.deliverX(fakeX.validationWebhook(rowA.razorpayxFundAccountId, "invalid"));
+      await h.deliverX(fakeX.validationWebhook(rowA.razorpayxFundAccountId!, "invalid"));
       expect(await prisma.payoutAccount.findUniqueOrThrow({ where: { id: rowA.id } })).toMatchObject({ status: "FAILED" });
 
       const b = await h.putAccount(s, h.bankBody());
       const rowB = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: b.body.id } });
-      await h.deliverX(fakeX.validationWebhook(rowB.razorpayxFundAccountId, "failed"));
+      await h.deliverX(fakeX.validationWebhook(rowB.razorpayxFundAccountId!, "failed"));
       expect(await prisma.payoutAccount.findUniqueOrThrow({ where: { id: rowB.id } })).toMatchObject({ status: "FAILED" });
 
       const c = await h.putAccount(s, h.bankBody({ holderName: "Asha Rao" }));
       const rowC = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: c.body.id } });
       const finance = await t.login();
       await t.app.get(RolesService).grantSystem(finance.userId, "finance_admin");
-      await h.deliverX(fakeX.validationWebhook(rowC.razorpayxFundAccountId, "active", { registeredName: "Somebody Else" }));
+      await h.deliverX(fakeX.validationWebhook(rowC.razorpayxFundAccountId!, "active", { registeredName: "Somebody Else" }));
       expect(await prisma.payoutAccount.findUniqueOrThrow({ where: { id: rowC.id } })).toMatchObject({ status: "VERIFIED", panNameMatch: false, reviewFlag: "NAME_MISMATCH" });
       expect((await h.http().get("/v1/wallet/payout-account").set(h.auth(s))).body.account).toMatchObject({ underReview: true });
       const alert = await until(() => prisma.notification.findFirst({ where: { userId: finance.userId, type: "finance.alert", sourceEventId: `finance:name-mismatch:${rowC.id}` } }));
@@ -251,7 +255,7 @@ describe("payout accounts and KYC", () => {
       const first = await h.putAccount(s, h.bankBody());
       const second = await h.putAccount(s, h.bankBody());
       const rowFirst = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: first.body.id } });
-      await h.deliverX(fakeX.validationWebhook(rowFirst.razorpayxFundAccountId, "active"));
+      await h.deliverX(fakeX.validationWebhook(rowFirst.razorpayxFundAccountId!, "active"));
       expect(await prisma.payoutAccount.findUniqueOrThrow({ where: { id: first.body.id } })).toMatchObject({ status: "INACTIVE" });
       expect(await prisma.payoutAccount.findUniqueOrThrow({ where: { id: second.body.id } })).toMatchObject({ status: "PENDING" });
     });
@@ -263,7 +267,7 @@ describe("payout accounts and KYC", () => {
       await h.stepUp(s);
       const owner = { ownerType: "USER" as const, ownerId: s.userId };
       const first = await h.putAccount(s, h.bankBody());
-      await h.deliverX(fakeX.validationWebhook((await prisma.payoutAccount.findUniqueOrThrow({ where: { id: first.body.id } })).razorpayxFundAccountId, "active"));
+      await h.deliverX(fakeX.validationWebhook((await prisma.payoutAccount.findUniqueOrThrow({ where: { id: first.body.id } })).razorpayxFundAccountId!, "active"));
       // The first account is payable as soon as it is verified: there is nothing to be hijacked from.
       expect((await accounts.payableAccount(owner)).id).toBe(first.body.id);
 
@@ -273,7 +277,7 @@ describe("payout accounts and KYC", () => {
       expect(await prisma.payoutAccount.findUniqueOrThrow({ where: { id: first.body.id } })).toMatchObject({ status: "INACTIVE" });
       expect(await prisma.payoutAccount.findUniqueOrThrow({ where: { id: second.body.id } })).toMatchObject({ status: "PENDING" });
       await expect(accounts.payableAccount(owner)).rejects.toMatchObject({ code: "PAYOUT_ACCOUNT_NOT_VERIFIED" });
-      await h.deliverX(fakeX.validationWebhook((await prisma.payoutAccount.findUniqueOrThrow({ where: { id: second.body.id } })).razorpayxFundAccountId, "active"));
+      await h.deliverX(fakeX.validationWebhook((await prisma.payoutAccount.findUniqueOrThrow({ where: { id: second.body.id } })).razorpayxFundAccountId!, "active"));
       const blocked = await accounts.payableAccount(owner).catch((e: AppError) => e);
       expect(blocked).toMatchObject({ code: "PAYOUT_ACCOUNT_COOLDOWN", status: 409 });
       t.clock.advance(PAYOUT_ACCOUNT_COOLDOWN - 1000);
@@ -288,7 +292,7 @@ describe("payout accounts and KYC", () => {
       await expect(accounts.payableAccount(owner)).rejects.toMatchObject({ code: "PAYOUT_ACCOUNT_REQUIRED" });
       await h.stepUp(s);
       const res = await h.putAccount(s, h.bankBody());
-      await h.deliverX(fakeX.validationWebhook((await prisma.payoutAccount.findUniqueOrThrow({ where: { id: res.body.id } })).razorpayxFundAccountId, "invalid"));
+      await h.deliverX(fakeX.validationWebhook((await prisma.payoutAccount.findUniqueOrThrow({ where: { id: res.body.id } })).razorpayxFundAccountId!, "invalid"));
       t.clock.advance(DAY + 1000);
       await expect(accounts.payableAccount(owner)).rejects.toMatchObject({ code: "PAYOUT_ACCOUNT_NOT_VERIFIED" });
     });

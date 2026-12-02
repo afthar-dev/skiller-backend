@@ -18,6 +18,9 @@ import { metaOf } from "./wallet.controller";
 const payoutStatusSchema = z.enum(["REQUESTED", "APPROVED", "PROCESSING", "PAID", "REJECTED", "REVERSED", "FAILED", "MANUAL_REVIEW"]);
 const rejectSchema = z.object({ note: z.string().trim().min(1).max(500).optional() }).strict();
 const resolveSchema = z.object({ outcome: z.enum(["PAID", "RETURNED"]), note: z.string().trim().min(1).max(500) }).strict();
+/** A bank / UPI transaction reference: UTRs are 12 to 22 characters; letters, digits and dashes are allowed for other bank formats. */
+const markPaidSchema = z.object({ utr: z.string().trim().min(6).max(40).regex(/^[A-Za-z0-9-]+$/, "letters, digits and dashes only"), note: z.string().trim().min(1).max(500).optional() }).strict();
+const markFailedSchema = z.object({ note: z.string().trim().min(1).max(500) }).strict();
 const day = z.string().regex(DATE_PATTERN, "a calendar day, YYYY-MM-DD (India time)");
 const listSchema = z.object({ status: payoutStatusSchema.optional(), ownerType: z.enum(["USER", "ORG"]).optional(), ownerId: z.string().min(1).max(100).optional(), from: day.optional(), to: day.optional() });
 const clearFlagSchema = z.object({ flag: z.enum(["DUPLICATE_PAN", "NAME_MISMATCH"]), note: z.string().trim().min(1).max(500).optional() }).strict();
@@ -78,8 +81,11 @@ export class AdminWalletController {
   @RequirePermission("payout.approve")
   @RequireStepUp()
   @ApiResult(200, "Payout")
-  @ApiOperation({ summary: "Approve a payout: it is sent to RazorpayX by a background job (step-up required, audited). Repeating it never sends twice." })
-  @ApiErrorResponse(409, "PAYOUT_NOT_PENDING: the payout was already decided.")
+  @ApiOperation({
+    summary:
+      "Approve a payout under the current payout_method (step-up required, audited). RAZORPAYX: it is sent to RazorpayX by a background job; repeating it never sends twice. MANUAL: it stays APPROVED until finance marks the transfer paid or failed.",
+  })
+  @ApiErrorResponse(409, "PAYOUT_NOT_PENDING: the payout was already decided. PAYOUT_ACCOUNT_SETUP_REQUIRED: the seller's account cannot be paid by the current method and must be added again.")
   approve(@CurrentUser() user: AuthUser, @Param("id") id: string, @Req() req: Request) {
     return this.payouts.approve(user.id, id, metaOf(req));
   }
@@ -96,6 +102,46 @@ export class AdminWalletController {
   resolve(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() body: unknown, @Req() req: Request) {
     const { outcome, note } = resolveSchema.parse(body);
     return this.payouts.resolve(user.id, id, outcome, note, metaOf(req));
+  }
+
+  @Get("payouts/:id/transfer-details")
+  @RequirePermission("payout.approve")
+  @ApiResult(200, "PayoutTransferDetails")
+  @ApiOperation({ summary: "Full bank account number / UPI id of a manual payout's account, for finance to transfer by hand (payout.approve; every read is audited)" })
+  @ApiErrorResponse(404, "PAYOUT_NOT_FOUND")
+  @ApiErrorResponse(409, "PAYOUT_TRANSFER_DETAILS_UNAVAILABLE: the account was set up at RazorpayX (only masked details are stored); the seller must add it again.")
+  transferDetails(@CurrentUser() user: AuthUser, @Param("id") id: string, @Req() req: Request) {
+    return this.payouts.transferDetails(user.id, id, metaOf(req));
+  }
+
+  @Post("payouts/:id/mark-paid")
+  @HttpCode(200)
+  @RequirePermission("payout.approve")
+  @RequireStepUp()
+  @ApiResult(200, "Payout")
+  @ApiOperation({
+    summary:
+      "Mark an approved MANUAL payout paid after transferring it by hand: needs the bank / UPI reference (UTR). Posts the same settlement as a processed RazorpayX payout and tells the seller. Someone other than the approver or requester (step-up required, audited). Repeating it with the same UTR returns the paid payout.",
+  })
+  @ApiZodBody(markPaidSchema)
+  @ApiErrorResponse(403, "PAYOUT_SELF_SETTLEMENT: the approver or requester cannot mark it.")
+  @ApiErrorResponse(409, "PAYOUT_NOT_AWAITING_TRANSFER: not an approved manual payout waiting for its transfer.")
+  markPaid(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() body: unknown, @Req() req: Request) {
+    const { utr, note } = markPaidSchema.parse(body);
+    return this.payouts.markPaid(user.id, id, utr, note, metaOf(req));
+  }
+
+  @Post("payouts/:id/mark-failed")
+  @HttpCode(200)
+  @RequirePermission("payout.approve")
+  @RequireStepUp()
+  @ApiResult(200, "Payout")
+  @ApiOperation({ summary: "Mark an approved MANUAL payout failed (the transfer did not go through): the locked funds return to the seller's available balance and the seller is told. Note required; someone other than the approver or requester (step-up required, audited)" })
+  @ApiZodBody(markFailedSchema)
+  @ApiErrorResponse(403, "PAYOUT_SELF_SETTLEMENT: the approver or requester cannot mark it.")
+  @ApiErrorResponse(409, "PAYOUT_NOT_AWAITING_TRANSFER: not an approved manual payout waiting for its transfer.")
+  markFailed(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() body: unknown, @Req() req: Request) {
+    return this.payouts.markFailed(user.id, id, markFailedSchema.parse(body).note, metaOf(req));
   }
 
   @Post("payouts/:id/reject")

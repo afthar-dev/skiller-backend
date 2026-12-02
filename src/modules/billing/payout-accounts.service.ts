@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
-import type { PayoutAccount, Prisma } from "@prisma/client";
+import type { PayoutAccount, PayoutMethod, Prisma } from "@prisma/client";
 import { v7 as uuidv7 } from "uuid";
 import { CLOCK, type Clock } from "../../common/clock/clock";
 import { APP_CONFIG } from "../../common/config/config.module";
@@ -8,6 +8,7 @@ import { AppError } from "../../common/errors/app-error";
 import { toPage, type PageQuery } from "../../common/http/pagination";
 import { OutboxService } from "../../common/outbox/outbox.service";
 import { PrismaService } from "../../common/prisma/prisma.service";
+import { SettingsService } from "../admin";
 import { AuditService } from "../audit";
 import type { MutationMeta } from "../rbac";
 import type { Owner } from "./entitlements.service";
@@ -15,6 +16,7 @@ import { FinanceAlerts } from "./finance-alerts.service";
 import { last4, maskVpa, namesMatch, panHash } from "./kyc";
 import { RazorpayApiError } from "./razorpay.client";
 import { RAZORPAYX_CLIENT, type RazorpayXClient } from "./razorpayx.client";
+import { sealTransferDetails } from "./transfer-details";
 
 /** Payouts to a replacement account are blocked for this long (anti-fraud: a hijacked session cannot add an account and cash out at once). */
 export const PAYOUT_ACCOUNT_COOLDOWN = 24 * 60 * 60 * 1000;
@@ -44,6 +46,8 @@ export interface PayoutAccountView {
   panNameMatch: boolean | null;
   failureReason: string | null;
   verifiedAt: string | null;
+  /** RAZORPAYX: created and validated at RazorpayX. MANUAL: captured while payouts are manual; not verified by RazorpayX. */
+  source: "RAZORPAYX" | "MANUAL";
   /** Payouts are blocked until this moment. */
   cooldownEndsAt: string;
   /** Payouts are held until our team has checked the account (a name mismatch, the same PAN elsewhere). The reason stays internal. */
@@ -69,6 +73,7 @@ export const toPayoutAccountView = (a: PayoutAccount): PayoutAccountView => ({
   panNameMatch: a.panNameMatch,
   failureReason: a.failureReason,
   verifiedAt: a.verifiedAt?.toISOString() ?? null,
+  source: a.source ?? "RAZORPAYX",
   cooldownEndsAt: a.cooldownUntil.toISOString(),
   underReview: a.reviewFlag !== null,
   createdAt: a.createdAt.toISOString(),
@@ -104,16 +109,27 @@ export class PayoutAccountsService {
     private readonly alerts: FinanceAlerts,
     private readonly outbox: OutboxService,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly settings: SettingsService,
   ) {}
 
   /**
-   * Sets the owner's payout account. RazorpayX is called first (contact, fund account, validation start), outside any transaction, so a
-   * provider outage changes nothing; then one transaction retires the old account, stores the new one (PENDING, cooldown running)
-   * and writes the audit row. The validation result arrives later by webhook.
+   * Sets the owner's payout account. Under payout_method RAZORPAYX, RazorpayX is called first (contact, fund account, validation start),
+   * outside any transaction, so a provider outage changes nothing; the validation result arrives later by webhook. Under MANUAL RazorpayX
+   * is not called at all: the account is usable at once (status VERIFIED, source MANUAL = not verified by RazorpayX) and the full account
+   * number / UPI id is kept sealed (AES-256-GCM) for finance to transfer by hand. Either way one transaction retires the old account, stores
+   * the new one (cooldown running on a replacement) and writes the audit row.
    */
   async put(owner: Owner, actorId: string, input: PayoutAccountInput, meta: MutationMeta = {}): Promise<PayoutAccountView> {
     const id = uuidv7();
-    let ids: { contactId: string; fundAccountId: string };
+    const method = await this.settings.get("payout_method");
+    let ids: { contactId: string | null; fundAccountId: string | null } = { contactId: null, fundAccountId: null };
+    if (method === "RAZORPAYX") ids = await this.setUpAtRazorpayX(owner, input, id);
+    const manual = method === "MANUAL";
+    const transferDetails = manual ? sealTransferDetails(this.config.kycPepper, input.type === "BANK" ? { accountNumber: input.bank!.accountNumber } : { vpa: input.upi!.vpa }) : null;
+    return this.store(owner, actorId, input, meta, { id, ids, manual, transferDetails });
+  }
+
+  private async setUpAtRazorpayX(owner: Owner, input: PayoutAccountInput, id: string): Promise<{ contactId: string; fundAccountId: string }> {
     try {
       const contact = await this.razorpayx.createContact({ name: input.contactName, referenceId: `${owner.ownerType}:${owner.ownerId}` });
       const fund = await this.razorpayx.createFundAccount({
@@ -121,7 +137,7 @@ export class PayoutAccountsService {
         ...(input.type === "BANK" ? { bank: { name: input.bank!.holderName, ifsc: input.bank!.ifsc, accountNumber: input.bank!.accountNumber } } : { vpa: { address: input.upi!.vpa } }),
       });
       await this.razorpayx.validateFundAccount({ fundAccountId: fund.id, referenceId: id });
-      ids = { contactId: contact.id, fundAccountId: fund.id };
+      return { contactId: contact.id, fundAccountId: fund.id };
     } catch (err) {
       if (err instanceof RazorpayApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
         // The provider's description may echo what we sent, so it is neither returned nor logged.
@@ -131,7 +147,16 @@ export class PayoutAccountsService {
       this.logger.error(`RazorpayX unavailable while setting the payout account of ${owner.ownerType}:${owner.ownerId}: ${(err as Error).name}`);
       throw gatewayDown();
     }
+  }
 
+  private async store(
+    owner: Owner,
+    actorId: string,
+    input: PayoutAccountInput,
+    meta: MutationMeta,
+    made: { id: string; ids: { contactId: string | null; fundAccountId: string | null }; manual: boolean; transferDetails: string | null },
+  ): Promise<PayoutAccountView> {
+    const { id, ids } = made;
     const hash = panHash(this.config.kycPepper, input.pan);
     const now = this.clock.now();
     const { account, previous, duplicateOf } = await this.prisma.$transaction(async (tx) => {
@@ -155,6 +180,10 @@ export class PayoutAccountsService {
           panHash: hash,
           razorpayxContactId: ids.contactId,
           razorpayxFundAccountId: ids.fundAccountId,
+          source: made.manual ? "MANUAL" : "RAZORPAYX",
+          transferDetails: made.transferDetails,
+          // Nothing validates a MANUAL account: it is usable at once (cooldown and review flags still apply); source says RazorpayX never checked it.
+          ...(made.manual ? { status: "VERIFIED" as const } : {}),
           // Only REPLACING an account starts the pause: a first account has nothing to be hijacked from.
           cooldownUntil: live ? new Date(now.getTime() + PAYOUT_ACCOUNT_COOLDOWN) : now,
           createdBy: actorId,
@@ -208,7 +237,7 @@ export class PayoutAccountsService {
    * The account a payout would go to, or the reason none can: no account (PAYOUT_ACCOUNT_REQUIRED), not validated yet or failed
    * (PAYOUT_ACCOUNT_NOT_VERIFIED), or changed less than 24 h ago (PAYOUT_ACCOUNT_COOLDOWN). Time comes from the Clock.
    */
-  async payableAccount(owner: Owner, tx?: Prisma.TransactionClient): Promise<PayoutAccount> {
+  async payableAccount(owner: Owner, tx?: Prisma.TransactionClient, method?: PayoutMethod): Promise<PayoutAccount> {
     const db = tx ?? this.prisma;
     const a = await db.payoutAccount.findFirst({ where: { ownerType: owner.ownerType, ownerId: owner.ownerId, status: { not: "INACTIVE" } } });
     if (!a) throw new AppError("PAYOUT_ACCOUNT_REQUIRED", 422, "Add a payout account before requesting a payout");
@@ -218,7 +247,26 @@ export class PayoutAccountsService {
     if (this.clock.now() < a.cooldownUntil) {
       throw new AppError("PAYOUT_ACCOUNT_COOLDOWN", 409, "Payouts are paused for 24 hours after a payout account change", { until: a.cooldownUntil.toISOString() });
     }
+    // Nothing is locked for a payout the current method could not pay.
+    if (method) this.assertReadyFor(a, method);
     return a;
+  }
+
+  /**
+   * Whether the account can be paid by `method`: RAZORPAYX needs a RazorpayX fund account (an account captured under MANUAL has none), MANUAL
+   * needs the sealed details finance transfers to (an account made at RazorpayX has only masked ones). Otherwise 409
+   * PAYOUT_ACCOUNT_SETUP_REQUIRED: the owner adds the account again, which sets it up for the current method.
+   */
+  assertReadyFor(a: Pick<PayoutAccount, "razorpayxFundAccountId" | "transferDetails">, method: PayoutMethod): void {
+    const ready = method === "RAZORPAYX" ? !!a.razorpayxFundAccountId : !!a.transferDetails;
+    if (!ready) {
+      throw new AppError(
+        "PAYOUT_ACCOUNT_SETUP_REQUIRED",
+        409,
+        method === "RAZORPAYX" ? "This payout account was added before RazorpayX payouts were switched on; it must be added again" : "This payout account must be added again before it can be paid by bank transfer",
+        { method },
+      );
+    }
   }
 
   /**

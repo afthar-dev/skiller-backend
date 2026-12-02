@@ -71,8 +71,10 @@ describe("nightly reconciliation", () => {
     ledger = t.app.get(LedgerService);
     accts = t.app.get(AccountsService);
     h = payoutHelpers(t, prisma, fakeX);
+    await h.setPayoutMethod("RAZORPAYX"); // this suite covers the RazorpayX flow (MANUAL is in manual-payouts.e2e-spec)
   });
   afterAll(async () => {
+    await h?.setPayoutMethod(null);
     if (t) await removeAllSchedulers(t.app);
     await t?.close();
   });

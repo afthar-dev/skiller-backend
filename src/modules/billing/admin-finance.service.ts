@@ -23,12 +23,15 @@ export interface FinanceSummary {
   /** Money returned to buyers: the refund entries posted in the window. */
   refundsProcessedPaise: string;
   refundCount: number;
-  /** Payouts that reached PAID in the window (gross, before TDS). */
+  /** Payouts that reached PAID in the window (gross, before TDS), by RazorpayX or marked paid by hand (MANUAL). */
   payoutsPaidPaise: string;
   payoutsPaidCount: number;
   /** Payouts REQUESTED / APPROVED / PROCESSING right now (not windowed: it is what is waiting). */
   payoutsPendingPaise: string;
   payoutsPendingCount: number;
+  /** Part of pending: MANUAL payouts approved and waiting for finance to transfer them by hand. */
+  payoutsAwaitingTransferPaise: string;
+  payoutsAwaitingTransferCount: number;
   /** Subscriptions ACTIVE right now on a plan that costs money. */
   activePaidSubscribers: number;
 }
@@ -69,7 +72,7 @@ export class AdminFinanceService {
     if (window.from >= window.to) throw new AppError("FINANCE_RANGE_INVALID", 400, "from must not be after to");
     if (window.to.getTime() - window.from.getTime() > MAX_SPAN_DAYS * 86_400_000) throw new AppError("FINANCE_RANGE_INVALID", 400, `The range is limited to ${MAX_SPAN_DAYS} days`);
 
-    const [gmv, movement, refunds, paid, pending, subscribers] = await Promise.all([
+    const [gmv, movement, refunds, paid, pending, awaitingTransfer, subscribers] = await Promise.all([
       this.prisma.order.aggregate({ where: { status: "PAID", paidAt: { gte: window.from, lt: window.to } }, _sum: { totalPaise: true }, _count: { _all: true } }),
       this.prisma.$queryRaw<{ kind: string; total: bigint }[]>`
         SELECT a."kind"::text AS kind, COALESCE(SUM(l."amountPaise"), 0)::bigint AS total
@@ -86,6 +89,7 @@ export class AdminFinanceService {
         WHERE j."refType" = ${ORDER_LEDGER_REF} AND j."description" = ${REFUND_DESCRIPTION} AND j."createdAt" >= ${window.from} AND j."createdAt" < ${window.to}`,
       this.prisma.payout.aggregate({ where: { status: "PAID", paidAt: { gte: window.from, lt: window.to } }, _sum: { amountPaise: true }, _count: { _all: true } }),
       this.prisma.payout.aggregate({ where: { status: { in: ["REQUESTED", "APPROVED", "PROCESSING", "MANUAL_REVIEW"] } }, _sum: { amountPaise: true }, _count: { _all: true } }),
+      this.prisma.payout.aggregate({ where: { status: "APPROVED", method: "MANUAL" }, _sum: { amountPaise: true }, _count: { _all: true } }),
       this.prisma.subscription.count({ where: { status: "ACTIVE", planVersion: { pricePaise: { gt: 0 } } } }),
     ]);
     const moved = (kind: string) => movement.find((m) => m.kind === kind)?.total ?? 0n;
@@ -103,6 +107,8 @@ export class AdminFinanceService {
       payoutsPaidCount: paid._count._all,
       payoutsPendingPaise: toApi(pending._sum.amountPaise ?? 0n),
       payoutsPendingCount: pending._count._all,
+      payoutsAwaitingTransferPaise: toApi(awaitingTransfer._sum.amountPaise ?? 0n),
+      payoutsAwaitingTransferCount: awaitingTransfer._count._all,
       activePaidSubscribers: subscribers,
     };
   }

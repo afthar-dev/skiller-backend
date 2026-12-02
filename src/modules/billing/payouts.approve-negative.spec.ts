@@ -1,5 +1,7 @@
 import { PayoutsService } from "./payouts.service";
 
+const rxConfig = { razorpay: { keyId: "k", keySecret: "s" }, razorpayx: { accountNumber: "232323", webhookSecret: "wx" } };
+
 /** MON-5: a refund after hold release can push AVAILABLE below zero; approving a payout for that owner must be blocked. */
 describe("PayoutsService.approve with a negative AVAILABLE balance", () => {
   function setup(available: bigint) {
@@ -8,13 +10,13 @@ describe("PayoutsService.approve with a negative AVAILABLE balance", () => {
       $queryRaw: async () => [],
       $transaction: (cb: (tx: unknown) => Promise<unknown>) => cb(prisma),
       payout: { findUnique: async () => ({ ...payout }), update: async ({ data }: { data: Record<string, unknown> }) => Object.assign(payout, data) },
-      payoutAccount: { findUnique: async () => ({ id: "A1" }) },
+      payoutAccount: { findUnique: async () => ({ id: "A1", razorpayxFundAccountId: "fa_1" }) },
     };
     const ledger = { balancesFor: async () => ({ AVAILABLE: available, PENDING: 0n, PAYOUT_LOCKED: 100000n }) };
     const queue = { add: jest.fn() };
     const outbox = { enqueue: jest.fn() };
     const audit = { record: jest.fn() };
-    const svc = new PayoutsService(prisma as never, ledger as never, {} as never, { blockReason: () => null } as never, outbox as never, {} as never, audit as never, {} as never, {} as never, { now: () => new Date() } as never, queue as never);
+    const svc = new PayoutsService(prisma as never, ledger as never, {} as never, { blockReason: () => null, assertReadyFor: () => undefined } as never, outbox as never, { get: async () => "RAZORPAYX" } as never, audit as never, {} as never, {} as never, { now: () => new Date() } as never, queue as never, rxConfig as never);
     return { svc, payout, queue };
   }
 

@@ -47,8 +47,12 @@ describe("payout requests with a small connection pool", () => {
     prisma = t.app.get(PrismaService);
     redis = t.app.get<Redis>(REDIS);
     h = payoutHelpers(t, prisma, fakeX);
+    await h.setPayoutMethod("RAZORPAYX"); // this suite covers the RazorpayX flow (MANUAL is in manual-payouts.e2e-spec)
   });
-  afterAll(() => t?.close());
+  afterAll(async () => {
+    await h?.setPayoutMethod(null);
+    await t?.close();
+  });
 
   it("parallel UPI payout requests all succeed when the UPI limit is not cached", async () => {
     const owners: Session[] = [];

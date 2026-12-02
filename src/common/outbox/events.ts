@@ -95,10 +95,21 @@ export type DomainEvent =
       tdsPaise: string;
       netPaise: string;
     }
-  | { type: "payout.approved"; payoutId: string; ownerType: "USER" | "ORG"; ownerId: string; requestedBy: string; amountPaise: string; tdsPaise: string; netPaise: string }
+  | {
+      type: "payout.approved";
+      payoutId: string;
+      ownerType: "USER" | "ORG";
+      ownerId: string;
+      requestedBy: string;
+      amountPaise: string;
+      tdsPaise: string;
+      netPaise: string;
+      /** How it will be paid (absent on events written before manual payouts existed: RAZORPAYX). */
+      method?: "MANUAL" | "RAZORPAYX";
+    }
   | { type: "payout.rejected"; payoutId: string; ownerType: "USER" | "ORG"; ownerId: string; requestedBy: string; amountPaise: string; tdsPaise: string; netPaise: string; note: string | null }
   | {
-      /** The money reached the bank (RazorpayX payout.processed). */
+      /** The money reached the bank (RazorpayX payout.processed, or finance marked a MANUAL transfer paid). */
       type: "payout.settled";
       payoutId: string;
       ownerType: "USER" | "ORG";

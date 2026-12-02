@@ -25,8 +25,10 @@ describe("Sentry never receives request bodies or payout details", () => {
     });
     t = await createAuthTestApp({}, (b) => b.overrideProvider(RAZORPAYX_CLIENT).useValue(fakeX));
     h = payoutHelpers(t, t.app.get(PrismaService), fakeX);
+    await h.setPayoutMethod("RAZORPAYX"); // this suite covers the RazorpayX flow (MANUAL is in manual-payouts.e2e-spec)
   });
   afterAll(async () => {
+    await h?.setPayoutMethod(null);
     await Sentry.close(1000);
     await t?.close();
   });

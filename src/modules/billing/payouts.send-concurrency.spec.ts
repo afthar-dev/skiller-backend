@@ -1,4 +1,6 @@
 import { PayoutsService } from "./payouts.service";
+
+const rxConfig = { razorpay: { keyId: "k", keySecret: "s" }, razorpayx: { accountNumber: "232323", webhookSecret: "wx" } };
 import { RazorpayApiError } from "./razorpay.client";
 
 /** MON-3: send() and the redrive of one payout must never run the RazorpayX call concurrently. */
@@ -58,7 +60,7 @@ describe("PayoutsService.send concurrency", () => {
     const payoutAccounts = { blockReason: () => null };
     const outbox = { enqueue: jest.fn() };
     const alerts = { raise: jest.fn() };
-    const svc = new PayoutsService(prisma as never, ledger as never, accounts as never, payoutAccounts as never, outbox as never, {} as never, { record: jest.fn() } as never, alerts as never, razorpayx as never, { now: () => new Date() } as never, {} as never);
+    const svc = new PayoutsService(prisma as never, ledger as never, accounts as never, payoutAccounts as never, outbox as never, {} as never, { record: jest.fn() } as never, alerts as never, razorpayx as never, { now: () => new Date() } as never, {} as never, rxConfig as never);
     return { svc, payout, ledger, alerts, creates: () => creates };
   }
 

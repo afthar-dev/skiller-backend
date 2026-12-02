@@ -132,9 +132,13 @@ describe("payouts", () => {
     accts = t.app.get(AccountsService);
     bus = t.app.get(EventBus);
     h = payoutHelpers(t, prisma, fakeX);
+    await h.setPayoutMethod("RAZORPAYX"); // this suite covers the RazorpayX flow (MANUAL is in manual-payouts.e2e-spec)
     await finance();
   });
-  afterAll(() => t?.close());
+  afterAll(async () => {
+    await h?.setPayoutMethod(null);
+    await t?.close();
+  });
   beforeEach(() => {
     testState.failOnPaid = null;
     testState.writeMarkerBeforeFail = false;
@@ -217,13 +221,13 @@ describe("payouts", () => {
       const put = await h.putAccount(s, h.bankBody());
       expect((await requestPayout(s, "50000")).body.error.code).toBe("PAYOUT_ACCOUNT_NOT_VERIFIED");
       const acc = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: put.body.id } });
-      await h.deliverX(fakeX.validationWebhook(acc.razorpayxFundAccountId, "active"));
+      await h.deliverX(fakeX.validationWebhook(acc.razorpayxFundAccountId!, "active"));
       // A first account is payable at once ...
       const first = await requestPayout(s, "50000");
       expect(first.status).toBe(201);
       // ... a replacement is paused for 24 hours.
       const change = await h.putAccount(s, h.bankBody());
-      await h.deliverX(fakeX.validationWebhook((await prisma.payoutAccount.findUniqueOrThrow({ where: { id: change.body.id } })).razorpayxFundAccountId, "active"));
+      await h.deliverX(fakeX.validationWebhook((await prisma.payoutAccount.findUniqueOrThrow({ where: { id: change.body.id } })).razorpayxFundAccountId!, "active"));
       const blocked = await requestPayout(s, "50000");
       expect(blocked.status).toBe(409);
       expect(blocked.body.error.code).toBe("PAYOUT_ACCOUNT_COOLDOWN");
@@ -242,7 +246,7 @@ describe("payouts", () => {
       expect(change.status).toBe(200);
       expect((await requestPayout(s, "50000")).body.error.code).toBe("PAYOUT_ACCOUNT_NOT_VERIFIED");
       const acc = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: change.body.id } });
-      await h.deliverX(fakeX.validationWebhook(acc.razorpayxFundAccountId, "active"));
+      await h.deliverX(fakeX.validationWebhook(acc.razorpayxFundAccountId!, "active"));
       expect((await requestPayout(s, "50000")).body.error.code).toBe("PAYOUT_ACCOUNT_COOLDOWN");
     });
 
@@ -393,7 +397,7 @@ describe("payouts", () => {
       for (const id of [fresh.body.id, adopted.body.id]) await prisma.payout.update({ where: { id }, data: { status: "APPROVED", approvedBy: (await finance()).userId, approvedAt: t.clock.now() } });
       // The second one reached RazorpayX before the process died.
       const acc = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: s.accountId } });
-      const remote = await fakeX.createPayout({ fundAccountId: acc.razorpayxFundAccountId, amountPaise: 100_000n, mode: "IMPS", referenceId: adopted.body.id, idempotencyKey: adopted.body.id });
+      const remote = await fakeX.createPayout({ fundAccountId: acc.razorpayxFundAccountId!, amountPaise: 100_000n, mode: "IMPS", referenceId: adopted.body.id, idempotencyKey: adopted.body.id });
 
       expect(await maintenance.redrive()).toBe(0); // too young
       t.clock.advance(5 * 60_000 + 1000);
@@ -499,7 +503,7 @@ describe("payouts", () => {
       const res = await requestPayout(s, "100000");
       // RazorpayX has the payout but our row never got the id (APPROVED, no razorpayxPayoutId).
       const acc = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: s.accountId } });
-      const remote = await fakeX.createPayout({ fundAccountId: acc.razorpayxFundAccountId, amountPaise: 100_000n, mode: "IMPS", referenceId: res.body.id, idempotencyKey: res.body.id });
+      const remote = await fakeX.createPayout({ fundAccountId: acc.razorpayxFundAccountId!, amountPaise: 100_000n, mode: "IMPS", referenceId: res.body.id, idempotencyKey: res.body.id });
       await prisma.payout.update({ where: { id: res.body.id }, data: { status: "APPROVED", approvedBy: (await finance()).userId, approvedAt: t.clock.now() } });
       await h.deliverX(fakeX.payoutWebhook("payout.processed", remote.id));
       expect(await payoutRow(res.body.id)).toMatchObject({ status: "PAID", razorpayxPayoutId: remote.id });
@@ -593,7 +597,7 @@ describe("payouts", () => {
       const put = await http().put(`/v1/orgs/${org.slug}/wallet/payout-account`).set(auth(ownerS)).send(h.bankBody({ pan: randomPan() }));
       expect(put.status).toBe(200);
       const acc = await prisma.payoutAccount.findUniqueOrThrow({ where: { id: put.body.id } });
-      await h.deliverX(fakeX.validationWebhook(acc.razorpayxFundAccountId, "active"));
+      await h.deliverX(fakeX.validationWebhook(acc.razorpayxFundAccountId!, "active"));
       await fund({ ownerType: "ORG", ownerId: org.id }, 150_000n);
       t.clock.advance(DAY + 1000);
       const again = await t.login(ownerS.email);
@@ -681,10 +685,10 @@ describe("payouts", () => {
     it("finance sees the masked destination and its status and review flag; the creator's view has no review flag", async () => {
       const s = await ready(200_000n, h.upiBody("asha.rao@okhdfc"));
       const res = await requestPayout(s, "100000");
-      expect(res.body.destination).toEqual({ type: "UPI", ifsc: null, accountLast4: null, vpaMasked: "as***@okhdfc", status: "VERIFIED" });
+      expect(res.body.destination).toEqual({ type: "UPI", ifsc: null, accountLast4: null, vpaMasked: "as***@okhdfc", status: "VERIFIED", source: "RAZORPAYX" });
       const fin = await finance();
       const one = await http().get(`/v1/admin/payouts/${res.body.id}`).set(auth(fin));
-      expect(one.body.destination).toEqual({ type: "UPI", ifsc: null, accountLast4: null, vpaMasked: "as***@okhdfc", status: "VERIFIED", reviewFlag: null });
+      expect(one.body.destination).toEqual({ type: "UPI", ifsc: null, accountLast4: null, vpaMasked: "as***@okhdfc", status: "VERIFIED", source: "RAZORPAYX", reviewFlag: null, transferDetailsAvailable: false });
       const listed = await http().get(`/v1/admin/payouts?ownerId=${s.userId}`).set(auth(fin));
       expect(listed.body.items[0].destination.reviewFlag).toBeNull();
       expect(JSON.stringify(one.body)).not.toContain("asha.rao@");

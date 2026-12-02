@@ -37,11 +37,15 @@ describe("finance admin: summary, lists, coupons, flags", () => {
     ledger = t.app.get(LedgerService);
     accts = t.app.get(AccountsService);
     h = payoutHelpers(t, prisma, fakeX);
+    await h.setPayoutMethod("RAZORPAYX"); // this suite covers the RazorpayX flow (MANUAL is in manual-payouts.e2e-spec)
     admin = await t.login();
     await t.app.get(RolesService).grantSystem(admin.userId, "finance_admin");
     await h.stepUp(admin);
   });
-  afterAll(() => t?.close());
+  afterAll(async () => {
+    await h?.setPayoutMethod(null);
+    await t?.close();
+  });
 
   describe("summary", () => {
     const range = () => {

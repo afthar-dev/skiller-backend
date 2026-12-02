@@ -19,6 +19,7 @@ const FAILURE_TEXT: Record<string, string> = {
   INVALID_ACCOUNT: "the payout account is not valid for payments",
   PROVIDER_ERROR: "the payment could not be completed",
   MANUAL_REVIEW_RETURNED: "finance checked and the payment did not reach your account",
+  MANUAL_TRANSFER_FAILED: "the bank transfer to your account did not go through",
 };
 
 const entityOf = (payload: Record<string, unknown>): PayoutWebhookEntity | null => {
@@ -109,7 +110,10 @@ export class PayoutHandlers implements OnModuleInit {
       await this.notifications.notify(e.requestedBy, {
         type: "payout.approved",
         title: "Payout approved",
-        body: `Your payout of ${formatInr(fromApi(e.amountPaise))} was approved and is on its way.`,
+        body:
+          e.method === "MANUAL"
+            ? `Your payout of ${formatInr(fromApi(e.amountPaise))} was approved. Our team will transfer it to your account shortly.`
+            : `Your payout of ${formatInr(fromApi(e.amountPaise))} was approved and is on its way.`,
         link: "/wallet",
         data: { payoutId: e.payoutId },
         sourceEventId: eventId,
