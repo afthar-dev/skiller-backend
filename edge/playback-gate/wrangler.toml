@@ -2,12 +2,12 @@ name = "skiller-playback-gate"
 main = "src/index.ts"
 compatibility_date = "2026-08-01"
 
-# Production route: the host of the API's R2_PLAYBACK_BASE_URL.
-# routes = [{ pattern = "play.skiller.in/*", zone_name = "skiller.in" }]
+# Production address: the host of the API's R2_PLAYBACK_BASE_URL. custom_domain creates the DNS record and certificate.
+routes = [{ pattern = "play.skiller.co.in", custom_domain = true }]
 
 [vars]
 # Comma-separated; keep equal to the API's CORS_ORIGINS.
-ALLOWED_ORIGINS = "https://app.skiller.in"
+ALLOWED_ORIGINS = "https://skiller.co.in,https://www.skiller.co.in"
 
 [env.dev.vars]
 ALLOWED_ORIGINS = "http://localhost:5173,https://app.skiller.in"
