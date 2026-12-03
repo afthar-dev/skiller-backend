@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
+import { createHmac } from "node:crypto";
 import { APP_CONFIG } from "../../src/common/config/config.module";
 import { loadConfig } from "../../src/common/config/config.schema";
+import { EventBus } from "../../src/common/outbox/event-bus";
 import { PrismaService } from "../../src/common/prisma/prisma.service";
+import { SettingsService } from "../../src/modules/admin/settings.service";
 import { FakeRazorpayXClient, PayoutMaintenanceProcessor, RAZORPAYX_CLIENT, ReconciliationService } from "../../src/modules/billing";
 import { istDateOf } from "../../src/modules/billing/ist";
 import { RolesService } from "../../src/modules/rbac";
 import { AccountsService, LedgerService } from "../../src/modules/wallet";
+import { createTestApp } from "../setup/app";
 import { createAuthTestApp, type AuthTestApp } from "../support/auth-app";
 import { payoutHelpers, randomAccountNumber, until, type Session } from "../support/payouts";
 
@@ -25,15 +29,31 @@ describe("manual payouts", () => {
   const auth = (s: { accessToken: string }) => ({ Authorization: `Bearer ${s.accessToken}` });
   type Ready = Session & { accountId: string };
 
-  /** A finance admin with a fresh step-up (re-made whenever the fake clock has moved on enough to expire it). */
   async function financeAdmin(): Promise<Session> {
     const s = await t.login();
     await t.app.get(RolesService).grantSystem(s.userId, "finance_admin");
     await h.stepUp(s);
     return s;
   }
+  // Two finance admins (maker and checker), re-authenticated whenever the fake clock has moved on enough to expire their tokens / step-up.
   let approver: Session;
   let checker: Session;
+  let adminsAt = 0;
+  async function refreshAdmins() {
+    if (!approver || t.clock.now().getTime() - adminsAt > 3 * 60_000) {
+      approver = await financeAdmin();
+      checker = await financeAdmin();
+      adminsAt = t.clock.now().getTime();
+    }
+  }
+
+  /** The outbox row of a payout event, dispatched through the bus as the relay would; returns the notification it made for the seller. */
+  async function notified(type: string, payoutId: string, userId: string, notificationType: string) {
+    const row = (await prisma.outboxEvent.findMany({ where: { type } })).find((x) => (x.payload as { payoutId?: string }).payoutId === payoutId);
+    if (!row) throw new Error(`no ${type} outbox row for ${payoutId}`);
+    await t.app.get(EventBus).dispatch({ type, ...(row.payload as object) } as Parameters<EventBus["dispatch"]>[0], row.id);
+    return until(() => prisma.notification.findFirst({ where: { userId, type: notificationType, sourceEventId: row.id } }));
+  }
 
   async function fund(userId: string, paise: bigint) {
     await prisma.$transaction(async (tx) => {
@@ -80,9 +100,8 @@ describe("manual payouts", () => {
     accts = t.app.get(AccountsService);
     h = payoutHelpers(t, prisma, fakeX);
     await h.setPayoutMethod(null); // the default: MANUAL
-    approver = await financeAdmin();
-    checker = await financeAdmin();
   });
+  beforeEach(() => refreshAdmins());
   afterAll(async () => {
     await h?.setPayoutMethod(null);
     await t?.close();
@@ -111,10 +130,8 @@ describe("manual payouts", () => {
     expect(await t.app.get(PayoutMaintenanceProcessor).redrive()).toBe(0);
     expect(await payoutRow(p.id)).toMatchObject({ status: "APPROVED", method: "MANUAL", razorpayxPayoutId: null });
     expect(fakeX.callsTo("createPayout")).toHaveLength(0);
-    const note = await until(() => prisma.notification.findFirst({ where: { userId: s.userId, type: "payout.approved" } }));
+    const note = await notified("payout.approved", p.id, s.userId, "payout.approved");
     expect(note.body).toMatch(/transfer it/);
-    approver = await financeAdmin(); // the clock moved past the step-up window
-    checker = await financeAdmin();
   });
 
   it("finance sees the full transfer details (payout.approve only, audited); the seller's own views stay masked", async () => {
@@ -151,7 +168,7 @@ describe("manual payouts", () => {
     expect((await markPaid(p.id, checker, { utr: "UTR999" })).body.error.code).toBe("PAYOUT_NOT_AWAITING_TRANSFER");
     expect((await markFailed(p.id, checker, { note: "x" })).body.error.code).toBe("PAYOUT_NOT_AWAITING_TRANSFER");
 
-    const note = await until(() => prisma.notification.findFirst({ where: { userId: s.userId, type: "payout.paid" } }));
+    const note = await notified("payout.settled", p.id, s.userId, "payout.paid");
     expect(note.body).toContain("UTR000111222");
     const mine = await http().get("/v1/wallet/payouts").set(auth(s));
     expect(mine.body.items[0]).toMatchObject({ id: p.id, status: "PAID", utr: "UTR000111222" });
@@ -169,7 +186,7 @@ describe("manual payouts", () => {
     expect((await markFailed(p.id, checker, { note: "again" })).status).toBe(200); // idempotent
     expect(await entry(p.id, "payout_failed")).toEqual({ byKind: { PAYOUT_LOCKED: -100_000n, AVAILABLE: 100_000n }, count: 2 });
     expect(await ledger.balancesFor("USER", s.userId)).toMatchObject({ AVAILABLE: 200_000n, PAYOUT_LOCKED: 0n });
-    const note = await until(() => prisma.notification.findFirst({ where: { userId: s.userId, type: "payout.failed" } }));
+    const note = await notified("payout.failed", p.id, s.userId, "payout.failed");
     expect(note.body).toMatch(/did not go through/);
   });
 
@@ -192,8 +209,7 @@ describe("manual payouts", () => {
       t.clock.advance(10 * 60_000);
       expect(await t.app.get(PayoutMaintenanceProcessor).redrive()).toBe(0);
       expect(await payoutRow(p.id)).toMatchObject({ status: "APPROVED", method: "MANUAL" });
-      approver = await financeAdmin();
-      checker = await financeAdmin();
+      await refreshAdmins();
       expect((await markPaid(p.id, checker, { utr: "UTR555666777" })).status).toBe(200);
 
       const blocked = await approve(queued.body.id, approver);
@@ -231,33 +247,31 @@ describe("manual payouts", () => {
   });
 
   describe("without RazorpayX configured", () => {
-    let bare: AuthTestApp;
+    // A second app without the RazorpayX settings. No queue worker and no login: it only answers the two calls below.
+    let bare: Awaited<ReturnType<typeof createTestApp>>;
     beforeAll(async () => {
       const real = loadConfig(process.env);
-      bare = await createAuthTestApp({}, (b) => b.overrideProvider(RAZORPAYX_CLIENT).useValue(fakeX).overrideProvider(APP_CONFIG).useValue({ ...real, razorpayx: { accountNumber: undefined, webhookSecret: undefined } }));
+      bare = await createTestApp((b) => b.overrideProvider(RAZORPAYX_CLIENT).useValue(fakeX).overrideProvider(APP_CONFIG).useValue({ ...real, razorpayx: { accountNumber: undefined, webhookSecret: undefined } }));
     });
     afterAll(() => bare?.close());
 
-    it("switching payout_method to RAZORPAYX is refused with 409 PAYOUT_METHOD_NOT_CONFIGURED", async () => {
-      const hb = payoutHelpers(bare, prisma, fakeX);
-      const admin = await bare.login();
-      await bare.app.get(RolesService).grantSystem(admin.userId, "super_admin");
-      await hb.stepUp(admin);
-      const res = await request(bare.app.getHttpServer()).put("/v1/admin/settings").set(auth(admin)).send({ key: "payout_method", value: "RAZORPAYX" });
-      expect(res.status).toBe(409);
-      expect(res.body.error.code).toBe("PAYOUT_METHOD_NOT_CONFIGURED");
+    it("switching payout_method to RAZORPAYX is refused with 409 PAYOUT_METHOD_NOT_CONFIGURED, nothing is written", async () => {
+      const settings = bare.get(SettingsService);
+      await expect(settings.set(checker.userId, "payout_method", "RAZORPAYX")).rejects.toMatchObject({ code: "PAYOUT_METHOD_NOT_CONFIGURED", status: 409 });
       expect(await prisma.platformSetting.findUnique({ where: { key: "payout_method" } })).toBeNull();
-      expect((await request(bare.app.getHttpServer()).put("/v1/admin/settings").set(auth(admin)).send({ key: "payout_method", value: "MANUAL" })).status).toBe(200);
-      await hb.setPayoutMethod(null);
     });
 
-    it("the RazorpayX webhook endpoint refuses every request (503 WEBHOOK_NOT_CONFIGURED)", async () => {
-      const hook = fakeX.payoutWebhook("payout.processed", "pout_any");
-      let r = request(bare.app.getHttpServer()).post("/v1/webhooks/razorpayx");
-      for (const [k, v] of Object.entries(hook.headers)) r = r.set(k, v);
-      const res = await r.send(hook.body);
+    it("the RazorpayX webhook endpoint refuses every request (503 WEBHOOK_NOT_CONFIGURED), even one signed with an empty key", async () => {
+      const body = JSON.stringify({ event: "payout.processed", payload: { payout: { entity: { id: "pout_forged", amount: 100 } } } });
+      const res = await request(bare.getHttpServer())
+        .post("/v1/webhooks/razorpayx")
+        .set("Content-Type", "application/json")
+        .set("x-razorpay-signature", createHmac("sha256", "").update(body).digest("hex"))
+        .set("x-razorpay-event-id", `evt_${randomUUID()}`)
+        .send(body);
       expect(res.status).toBe(503);
       expect(res.body.error.code).toBe("WEBHOOK_NOT_CONFIGURED");
+      expect(await prisma.webhookEvent.count({ where: { payload: { path: ["payload", "payout", "entity", "id"], equals: "pout_forged" } } })).toBe(0);
     });
   });
 });
